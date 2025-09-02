@@ -205,6 +205,8 @@ const CONFIG = {
    4. 内部状態
 ============================================================================ */
 let __SECTION_COUNTER = 0;
+// 入力ダイアログから与える一時的な slideData（未設定時は既定の slideData を使用）
+let __SLIDEDATA_OVERRIDE = null;
 
 /* ============================================================================
    5. メイン実行
@@ -228,7 +230,9 @@ function generatePresentation() {
     __SECTION_COUNTER = 0;
 
     let pageCounter = 0;
-    for (const data of slideData) {
+    // ダイアログで入力されたデータがあれば優先して使用
+    const dataList = Array.isArray(__SLIDEDATA_OVERRIDE) ? __SLIDEDATA_OVERRIDE : slideData;
+    for (const data of dataList) {
       const gen = slideGenerators[data.type];
       if (data.type !== 'title' && data.type !== 'closing') pageCounter++;
       if (!gen) continue;
@@ -932,6 +936,8 @@ function onOpen() {
       .createMenu('SlideGen')
       .addItem('生成（全消去）', 'generatePresentationWithConfirm')
       .addItem('末尾に追加', 'generatePresentationAppend')
+      .addSeparator()
+      .addItem('データ入力して生成…', 'showDataInputDialog')
       .addToUi();
   } catch (e) { Logger.log('メニュー作成に失敗: ' + e.message); }
 }
@@ -950,4 +956,85 @@ function generatePresentationAppend() {
   SETTINGS.SHOULD_CLEAR_ALL_SLIDES = false;
   try { generatePresentation(); }
   finally { SETTINGS.SHOULD_CLEAR_ALL_SLIDES = prev; }
+}
+
+/* ============================================================================
+   10. データ入力ダイアログ（JSONペースト）
+============================================================================ */
+function showDataInputDialog() {
+  var html = HtmlService.createHtmlOutput(
+    [
+      '<div style="font-family:Arial,\'Noto Sans JP\',sans-serif;padding:12px;max-width:680px;">',
+      '<h3 style="margin:0 0 8px;">slideData を入力</h3>',
+      '<p style="margin:8px 0 12px;color:#444;">',
+      '下のテキストエリアに <code>[{ type: \"title\", ... }]</code> 形式の JSON を貼り付けてください。',
+      '</p>',
+      '<textarea id="json" style="width:100%;height:220px;font-family:ui-monospace,Menlo,monospace;font-size:12px;white-space:pre;">',
+      '</textarea>',
+      '<div style="margin-top:10px;display:flex;gap:12px;align-items:center;">',
+      '  <label style="display:flex;align-items:center;gap:6px;color:#333;">',
+      '    <input id="append" type="checkbox"> 末尾に追加',
+      '  </label>',
+      '  <span style="flex:1 1 auto"></span>',
+      '  <button id="run" style="background:#00C389;color:#fff;border:none;padding:8px 14px;border-radius:4px;cursor:pointer;">生成</button>',
+      '  <button id="cancel" style="padding:8px 14px;border:1px solid #bbb;border-radius:4px;cursor:pointer;background:#fff;">閉じる</button>',
+      '</div>',
+      '<div id="msg" style="margin-top:10px;color:#666;font-size:12px;"></div>',
+      '<script>\n',
+      'const msg = (s, ok)=>{ const el = document.getElementById("msg"); el.textContent = s; el.style.color = ok? "#0a7" : "#c00"; };\n',
+      'document.getElementById("cancel").onclick = ()=> google.script.host.close();\n',
+      'document.getElementById("run").onclick = ()=> {\n',
+      '  const text = document.getElementById("json").value;\n',
+      '  const append = document.getElementById("append").checked;\n',
+      '  msg("解析中…", true);\n',
+      '  google.script.run.withSuccessHandler(r => {\n',
+      '    msg("生成しました: スライド数=" + r.count + (append? "（末尾に追加）" : "（全消去）"), true);\n',
+      '  }).withFailureHandler(e => {\n',
+      '    msg("エラー: " + (e && e.message ? e.message : e), false);\n',
+      '  }).importSlideDataAndGenerate(text, append);\n',
+      '};\n',
+      '</script>',
+      '</div>'
+    ].join('')
+  ).setWidth(720).setHeight(420);
+  SlidesApp.getUi().showModalDialog(html, 'SlideGen: データ入力');
+}
+
+function importSlideDataAndGenerate(rawText, append) {
+  // 余分なコードブロック記号や BOM を除去
+  var text = String(rawText || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/^```(?:json)?/i, '')
+    .replace(/```\s*$/, '');
+
+  var parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    throw new Error('JSONの解析に失敗しました。構文をご確認ください。');
+  }
+
+  if (!Array.isArray(parsed)) {
+    throw new Error('ルートは配列である必要があります（例: [ {"type":"title", ...} ]）。');
+  }
+
+  // ざっくり検証: 各要素がオブジェクトかつ type を持つ
+  for (var i = 0; i < parsed.length; i++) {
+    var it = parsed[i];
+    if (typeof it !== 'object' || it == null || !('type' in it)) {
+      throw new Error('要素' + (i+1) + 'が不正です。オブジェクトかつ type が必須です。');
+    }
+  }
+
+  __SLIDEDATA_OVERRIDE = parsed;
+
+  var prev = SETTINGS.SHOULD_CLEAR_ALL_SLIDES;
+  SETTINGS.SHOULD_CLEAR_ALL_SLIDES = !append;
+  try {
+    generatePresentation();
+  } finally {
+    SETTINGS.SHOULD_CLEAR_ALL_SLIDES = prev;
+  }
+
+  return { ok: true, count: parsed.length };
 }
