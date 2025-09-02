@@ -238,13 +238,17 @@ function generatePresentation() {
       if (!gen) continue;
 
       const slide = presentation.appendSlide(SlidesApp.PredefinedLayout.BLANK);
-      gen(slide, data, layout, pageCounter);
+      try {
+        gen(slide, data, layout, pageCounter);
 
-      if (data.notes) {
-        try {
-          const notesShape = slide.getNotesPage().getSpeakerNotesShape();
-          if (notesShape) notesShape.getText().setText(String(data.notes));
-        } catch (e) { Logger.log('スピーカーノート設定失敗: ' + e.message); }
+        if (data.notes) {
+          try {
+            const notesShape = slide.getNotesPage().getSpeakerNotesShape();
+            if (notesShape) notesShape.getText().setText(String(data.notes));
+          } catch (e) { Logger.log('スピーカーノート設定失敗: ' + e.message); }
+        }
+      } catch (e) {
+        Logger.log('スライド生成に失敗: type=' + data.type + ' message=' + e.message);
       }
     }
   } catch (e) {
@@ -329,7 +333,7 @@ function createContentSlide(slide, data, layout, pageNum) {
   if (points.length > 0) {
     const bodyRect = offsetRect(layout.getRect('contentSlide.body'), 0, dy);
     const bodyShape = slide.insertShape(SlidesApp.ShapeType.TEXT_BOX, bodyRect.left, bodyRect.top, bodyRect.width, bodyRect.height);
-    setBulletsWithInlineStyles(bodyShape, points, 'bullet');
+    setBulletedText(bodyShape, points, false);
   }
 
   drawBottomBarAndFooter(slide, layout, pageNum);
@@ -362,7 +366,7 @@ function drawCompareBox(slide, rect, title, items) {
   const pad = 0.75 * 12;
   const textRect = { left: rect.left + pad, top: rect.top + th + pad, width: rect.width - pad * 2, height: rect.height - th - pad * 2 };
   const body = slide.insertShape(SlidesApp.ShapeType.TEXT_BOX, textRect.left, textRect.top, textRect.width, textRect.height);
-  setBulletsWithInlineStyles(body, items, 'bullet');
+  setBulletedText(body, items, false);
 }
 
 function createProcessSlide(slide, data, layout, pageNum) {
@@ -833,6 +837,23 @@ function setBulletsWithInlineStyles(target, listType, opt) {
   }
 }
 
+// Convenience: set shape text from items and apply bullets with good spacing
+function setBulletedText(shape, items, numbered) {
+  try {
+    const arr = (Array.isArray(items) ? items : []).map(sanitizeBulletItem).map(String);
+    const text = arr.join('\n');
+    const tr = shape.getText();
+    tr.setText(text);
+    applyTextStyle(tr, { size: CONFIG.FONTS.sizes.body });
+    setBulletsWithInlineStyles(shape, numbered ? 'numbered' : 'bulleted', {
+      lineSpacing: CONFIG.LIST.lineSpacing,
+      indentStart: CONFIG.LIST.indentStart,
+      indentFirstLine: CONFIG.LIST.firstLineIndent,
+      spaceBelow: CONFIG.LIST.spaceBelow
+    });
+  } catch (e) {}
+}
+
 function parseInlineStyles(s) {
   const ranges = [];
   let out = '';
@@ -934,10 +955,7 @@ function onOpen() {
   try {
     SlidesApp.getUi()
       .createMenu('SlideGen')
-      .addItem('生成（全消去）', 'generatePresentationWithConfirm')
-      .addItem('末尾に追加', 'generatePresentationAppend')
-      .addSeparator()
-      .addItem('データ入力して生成…', 'showDataInputDialog')
+      .addItem('データを入力して生成', 'showDataInputDialog')
       .addToUi();
   } catch (e) { Logger.log('メニュー作成に失敗: ' + e.message); }
 }
@@ -962,19 +980,16 @@ function generatePresentationAppend() {
    10. データ入力ダイアログ（JSONペースト）
 ============================================================================ */
 function showDataInputDialog() {
+  var placeholder = JSON.stringify(slideData, null, 2);
   var html = HtmlService.createHtmlOutput(
     [
       '<div style="font-family:Arial,\'Noto Sans JP\',sans-serif;padding:12px;max-width:680px;">',
-      '<h3 style="margin:0 0 8px;">slideData を入力</h3>',
+      '<h3 style="margin:0 0 8px;">データを入力して生成</h3>',
       '<p style="margin:8px 0 12px;color:#444;">',
-      '下のテキストエリアに <code>[{ type: \"title\", ... }]</code> 形式の JSON を貼り付けてください。',
+      '下のテキストエリアに <code>[{ type: \"title\", ... }]</code> 形式の JSON を入力してください。現在の <code>slideData</code> がプレースホルダとして入っています。',
       '</p>',
-      '<textarea id="json" style="width:100%;height:220px;font-family:ui-monospace,Menlo,monospace;font-size:12px;white-space:pre;">',
-      '</textarea>',
+      '<textarea id="json" style="width:100%;height:260px;font-family:ui-monospace,Menlo,monospace;font-size:12px;white-space:pre;"></textarea>',
       '<div style="margin-top:10px;display:flex;gap:12px;align-items:center;">',
-      '  <label style="display:flex;align-items:center;gap:6px;color:#333;">',
-      '    <input id="append" type="checkbox"> 末尾に追加',
-      '  </label>',
       '  <span style="flex:1 1 auto"></span>',
       '  <button id="run" style="background:#00C389;color:#fff;border:none;padding:8px 14px;border-radius:4px;cursor:pointer;">生成</button>',
       '  <button id="cancel" style="padding:8px 14px;border:1px solid #bbb;border-radius:4px;cursor:pointer;background:#fff;">閉じる</button>',
@@ -983,24 +998,25 @@ function showDataInputDialog() {
       '<script>\n',
       'const msg = (s, ok)=>{ const el = document.getElementById("msg"); el.textContent = s; el.style.color = ok? "#0a7" : "#c00"; };\n',
       'document.getElementById("cancel").onclick = ()=> google.script.host.close();\n',
+      '// プレースホルダ（現在の slideData）をセット\n',
+      'document.getElementById("json").value = ' + JSON.stringify(JSON.stringify(slideData, null, 2)) + ';\n',
       'document.getElementById("run").onclick = ()=> {\n',
       '  const text = document.getElementById("json").value;\n',
-      '  const append = document.getElementById("append").checked;\n',
       '  msg("解析中…", true);\n',
       '  google.script.run.withSuccessHandler(r => {\n',
-      '    msg("生成しました: スライド数=" + r.count + (append? "（末尾に追加）" : "（全消去）"), true);\n',
+      '    msg("生成しました: スライド数=" + r.count, true);\n',
       '  }).withFailureHandler(e => {\n',
       '    msg("エラー: " + (e && e.message ? e.message : e), false);\n',
-      '  }).importSlideDataAndGenerate(text, append);\n',
+      '  }).importSlideDataAndGenerate(text);\n',
       '};\n',
       '</script>',
       '</div>'
     ].join('')
-  ).setWidth(720).setHeight(420);
+  ).setWidth(720).setHeight(440);
   SlidesApp.getUi().showModalDialog(html, 'SlideGen: データ入力');
 }
 
-function importSlideDataAndGenerate(rawText, append) {
+function importSlideDataAndGenerate(rawText) {
   // 余分なコードブロック記号や BOM を除去
   var text = String(rawText || '')
     .replace(/^\uFEFF/, '')
@@ -1028,8 +1044,9 @@ function importSlideDataAndGenerate(rawText, append) {
 
   __SLIDEDATA_OVERRIDE = parsed;
 
+  // ダイアログからの生成は常に全消去してから生成
   var prev = SETTINGS.SHOULD_CLEAR_ALL_SLIDES;
-  SETTINGS.SHOULD_CLEAR_ALL_SLIDES = !append;
+  SETTINGS.SHOULD_CLEAR_ALL_SLIDES = true;
   try {
     generatePresentation();
   } finally {
